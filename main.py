@@ -47,8 +47,6 @@ def initialiseData():
     wordFreqsNumpy = np.zeros((len(processedText), focusWords), dtype=np.float16)
     print("Computing word frequency vectors for raw dataset:")
     for textIndex, text in enumerate(splitTexts):
-        if textIndex % 1000 == 0:
-            print(textIndex)
         rowCounts = Counter(text)
         for word, count in rowCounts.items():
             if word in wordIndex:
@@ -86,7 +84,7 @@ def train(model, trainSet, valSet):
     optimizer = torch.optim.Adam(model.parameters(), lr = 0.001)
 
     epochCount = 67
-    for i in range(0, epochCount):
+    for i in range(0, 1):
         model.train()
         print("Epoch: " + str(i))
         for wordFreqs, labels in trainLoader:
@@ -99,12 +97,17 @@ def train(model, trainSet, valSet):
             loss = lossFunc(outputs, labels)
             loss.backward()
             optimizer.step()
+    torch.save(model.state_dict(), f"trainedModel.sixseven")
 
 
 if __name__ == '__main__':
+    reTrain = input("Retrain model? (Y/N)")
     trainSet, valSet, testSet = initialiseData()
     print("XPU available:", torch.xpu.is_available())
     if torch.xpu.is_available():
         print("Device name:", torch.xpu.get_device_name(0))
     model = detector().to(device).to(torch.float16)
-    train(model, trainSet, valSet)
+    if reTrain == 'Y':
+        train(model, trainSet, valSet)
+    else:
+        model.load_state_dict(torch.load(f"trainedModel.sixseven", map_location=device))

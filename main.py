@@ -1,14 +1,15 @@
 import torch
 import torch.nn as nn
 from torch.utils.data import random_split
-#import torch.nn.functional as F
+import torch.nn.functional as F
 from collections import Counter
 import pandas as pd
 import numpy as np
 import re
+import time
 #from datasets import DatasetDict, load_dataset
 from transformers import AutoTokenizer
-#import matplotlib.pyplot as plt
+import matplotlib.pyplot as plt
 #from early_stopping_pytorch import EarlyStopping
 
 device = torch.device("xpu" if torch.xpu.is_available() else "cpu")
@@ -44,7 +45,7 @@ def initialiseData():
     mostCommon = freqDict.most_common(focusWords - 1)
     for i, (word, count) in enumerate(mostCommon):
         wordIndex[word] = i
-    wordFreqsNumpy = np.zeros((len(processedText), focusWords), dtype=np.float16)
+    wordFreqsNumpy = np.zeros((len(processedText), focusWords), dtype=np.float32)
     print("Computing word frequency vectors for raw dataset:")
     for textIndex, text in enumerate(splitTexts):
         rowCounts = Counter(text)
@@ -53,7 +54,7 @@ def initialiseData():
                 wordFreqsNumpy[textIndex, wordIndex[word]] += 1
             else:
                 wordFreqsNumpy[textIndex, focusWords - 1] += 1
-    wordFreqs = torch.tensor(wordFreqsNumpy, dtype=torch.float16)
+    wordFreqs = torch.tensor(wordFreqsNumpy, dtype=torch.float32)
     print("Word frequencies computed!")
 
     rawDataset = GenerateDataset(wordFreqs, labels)
@@ -66,12 +67,14 @@ class detector(nn.Module):
     def __init__(self):
         super().__init__()
         self.flatten = nn.Flatten()
-        self.linear1 = nn.Linear(focusWords, 100) #Change input to needed
+        self.dropout = nn.Dropout(0.3)
+        self.linear1 = nn.Linear(focusWords, 100)
         self.relu = nn.ReLU()
         self.linear2 = nn.Linear(100, 2)
 
     def forward(self, x):
         x = self.flatten(x)
+        x = self.dropout(x)
         x = self.linear1(x)
         x = self.relu(x)
         x = self.linear2(x)
@@ -79,16 +82,20 @@ class detector(nn.Module):
 
 def train(model, trainSet, valSet):
     curGen = torch.Generator().manual_seed(67)
-    trainLoader = torch.utils.data.DataLoader(trainSet, batch_size = 64, shuffle = True, generator = curGen, num_workers=2)
+    trainLoader = torch.utils.data.DataLoader(trainSet, batch_size = 64, shuffle = True, generator = curGen, num_workers = 2, pin_memory = True)
+    valLoader = torch.utils.data.DataLoader(valSet, batch_size = 64, shuffle = True, generator = curGen, num_workers = 2, pin_memory = True)
     lossFunc = nn.CrossEntropyLoss()
     optimizer = torch.optim.Adam(model.parameters(), lr = 0.001)
 
-    epochCount = 67
-    for i in range(0, 1):
+    epochCount = 3
+    for i in range(0, epochCount):
+        startTime = time.time()
         model.train()
+        trainTotal = 0.0
+        trainCorrect = 0.0
+        trainLoss = 0.0
         print("Epoch: " + str(i))
         for wordFreqs, labels in trainLoader:
-
             wordFreqs = wordFreqs.to(device)
             labels = labels.to(device)
 
@@ -97,7 +104,54 @@ def train(model, trainSet, valSet):
             loss = lossFunc(outputs, labels)
             loss.backward()
             optimizer.step()
+
+            trainTotal += len(labels)
+            trainCorrect += (outputs.argmax(1) == labels).sum().item()
+            trainLoss += loss.item() * len(labels)
+
+        trainAccuracy = (trainCorrect / trainTotal) * 100
+        print("   Training accuracy: " + str(trainAccuracy))
+        print("   Training loss: " + str(trainLoss))
+
+        model.eval()
+        valTotal = 0.0
+        valCorrect = 0.0
+        valLoss = 0.0
+        for wordFreqs, labels in valLoader:
+            with torch.no_grad():
+                wordFreqs = wordFreqs.to(device)
+                labels = labels.to(device)
+                outputs = model(wordFreqs)
+                loss = lossFunc(outputs, labels)
+
+                valTotal += len(labels)
+                valCorrect += (outputs.argmax(1) == labels).sum().item()
+                valLoss += loss.item() * len(labels)
+
+        valAccuracy = (valCorrect / valTotal) * 100
+        print("   Validation accuracy: " + str(valAccuracy))
+        print("   validation loss: " + str(valLoss))
+        print("   Epoch time: " + f"{time.time() - startTime:.2f}" + "s")
+
     torch.save(model.state_dict(), f"trainedModel.sixseven")
+
+def test(model, testSet, testCount):
+    model.eval()
+    testLoader = torch.utils.data.DataLoader(testSet, batch_size = 1, shuffle = True, pin_memory = True)
+    j = 0
+    for wordFreqs, labels in testLoader: #Need the text too
+        wordFreqs = wordFreqs.to(device)
+        labels = labels.to(device)
+        output = model(wordFreqs)
+        probabilities = F.softmax(output, dim=1)[0].detach().cpu()
+
+        label = labels.item()
+        print(f"   True label: {labels.item()}, Predicted: {output.argmax(1).item()}")
+        print(f"   Input: {}")
+
+        j += 1
+        if j == testCount:
+            return
 
 
 if __name__ == '__main__':
@@ -106,8 +160,9 @@ if __name__ == '__main__':
     print("XPU available:", torch.xpu.is_available())
     if torch.xpu.is_available():
         print("Device name:", torch.xpu.get_device_name(0))
-    model = detector().to(device).to(torch.float16)
+    model = detector().to(device)
     if reTrain == 'Y':
         train(model, trainSet, valSet)
     else:
         model.load_state_dict(torch.load(f"trainedModel.sixseven", map_location=device))
+    test(model, testSet, 5)

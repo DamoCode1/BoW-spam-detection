@@ -129,7 +129,7 @@ def train(model, trainSet, valSet):
 
         valAccuracy = (valCorrect / valTotal) * 100
         print("   Validation accuracy: " + str(valAccuracy))
-        print("   validation loss: " + str(valLoss))
+        print("   Validation loss: " + str(valLoss))
         print("   Epoch time: " + f"{time.time() - startTime:.2f}" + "s")
         earlyStopping(valLoss, model)
         if earlyStopping.early_stop:
